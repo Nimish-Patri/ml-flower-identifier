@@ -28,9 +28,10 @@ def select_device() -> torch.device:
 
 def build_transforms() -> tuple[transforms.Compose, transforms.Compose]:
     train_tf = transforms.Compose([
-        transforms.RandomResizedCrop(224),
+        transforms.RandomResizedCrop(224, scale=(0.5, 1.0)),
         transforms.RandomHorizontalFlip(),
-        transforms.ColorJitter(brightness=0.15, contrast=0.15, saturation=0.15, hue=0.02),
+        transforms.RandomRotation(20),
+        transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.03),
         transforms.ToTensor(),
         transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
     ])
@@ -56,17 +57,24 @@ def build_model(backbone: str, pretrained: bool = True) -> nn.Module:
     return net
 
 
-def build_loaders(data_dir: Path, batch_size: int, workers: int) -> dict[str, DataLoader]:
+def build_loaders(
+    data_dir: Path,
+    batch_size: int,
+    workers: int,
+    split_mode: str = "large",
+) -> dict[str, DataLoader]:
     train_tf, eval_tf = build_transforms()
-    splits = {
-        "train": (train_tf, True),
-        "val": (eval_tf, False),
-        "test": (eval_tf, False),
-    }
+    # Flowers102's official "test" split has 6,149 images vs 1,020 in "train".
+    # "large" mode trains on the 6,149 split and evaluates on the 1,020 split with zero leakage.
+    if split_mode == "large":
+        split_map = {"train": ("test", train_tf, True), "val": ("val", eval_tf, False), "test": ("train", eval_tf, False)}
+    else:
+        split_map = {"train": ("train", train_tf, True), "val": ("val", eval_tf, False), "test": ("test", eval_tf, False)}
+
     loaders = {}
-    for split, (tf, shuffle) in splits.items():
-        ds = datasets.Flowers102(root=str(data_dir), split=split, transform=tf, download=True)
-        loaders[split] = DataLoader(
+    for role, (tv_split, tf, shuffle) in split_map.items():
+        ds = datasets.Flowers102(root=str(data_dir), split=tv_split, transform=tf, download=True)
+        loaders[role] = DataLoader(
             ds,
             batch_size=batch_size,
             shuffle=shuffle,
@@ -143,6 +151,7 @@ def save_checkpoint(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Fine-tune ResNet on Flowers102")
     parser.add_argument("--backbone", choices=["resnet18", "resnet50"], default="resnet18")
+    parser.add_argument("--split-mode", choices=["large", "official"], default="large")
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr-backbone", type=float, default=1e-4)
@@ -157,11 +166,11 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     device = select_device()
-    print(f"Device: {device} | Backbone: {args.backbone}")
+    print(f"Device: {device} | Backbone: {args.backbone} | Split mode: {args.split_mode}")
 
-    loaders = build_loaders(args.data_dir, args.batch_size, args.workers)
+    loaders = build_loaders(args.data_dir, args.batch_size, args.workers, args.split_mode)
     model = build_model(args.backbone, pretrained=True).to(device)
-    criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
+    criterion = nn.CrossEntropyLoss()
 
     # Lower LR on pretrained convolutional blocks, higher LR on fresh classification head.
     backbone_params = [p for name, p in model.named_parameters() if not name.startswith("fc.")]

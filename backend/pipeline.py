@@ -53,7 +53,12 @@ def validate_upload(filename: str, content_type: str | None, data: bytes) -> Non
 def preprocess_image(raw_bytes: bytes) -> torch.Tensor:
     with Image.open(BytesIO(raw_bytes)) as img:
         oriented = ImageOps.exif_transpose(img)
-        rgb = oriented.convert("RGB")
+        if oriented.mode in ("RGBA", "LA") or (oriented.mode == "P" and "transparency" in oriented.info):
+            rgba = oriented.convert("RGBA")
+            bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            rgb = Image.alpha_composite(bg, rgba).convert("RGB")
+        else:
+            rgb = oriented.convert("RGB")
         width, height = rgb.size
         scale = RESIZE_SHORTEST / min(width, height)
         resized = rgb.resize(
